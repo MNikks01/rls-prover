@@ -1,0 +1,50 @@
+name: rls-prover
+description: Test Postgres row level security against the access rules in your repository. Every write is rolled back.
+inputs:
+  database-url:
+    description: The CI database, with your migrations applied. Never a live one.
+    required: true
+  file:
+    description: The rules file, from working-directory.
+    default: rls.yml
+  working-directory:
+    description: Where the rules file is.
+    default: .
+  fail-on:
+    description: "Findings that fail the job: error, warning or never. A failed test always does."
+    default: error
+  junit:
+    description: Also write the results to this file as JUnit XML.
+    default: ""
+  allow-host:
+    description: The database's host, if it is not localhost.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24
+        package-manager-cache: false
+    - name: Build rls-prover
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        npx --yes pnpm@12.6.0 install --frozen-lockfile --silent
+        npx --yes pnpm@12.6.0 build
+    - name: Test row level security
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      # Inputs go through the environment, so nothing in them is read as shell code.
+      env:
+        DATABASE_URL: ${{ inputs.database-url }}
+        CLI: ${{ github.action_path }}/dist/cli.js
+        RULES: ${{ inputs.file }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        JUNIT: ${{ inputs.junit }}
+        ALLOW_HOST: ${{ inputs.allow-host }}
+      run: |
+        args=(test --file "$RULES" --fail-on "$FAIL_ON")
+        if [ -n "$JUNIT" ]; then args+=(--junit "$JUNIT"); fi
+        if [ -n "$ALLOW_HOST" ]; then args+=(--allow-host "$ALLOW_HOST"); fi
+        node "$CLI" "${args[@]}"

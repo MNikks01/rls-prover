@@ -1,0 +1,57 @@
+# Who may do what in the teams app. Anyone not listed is tested as denied.
+version: 1
+
+personas:
+  anon: { role: anon }
+  ada: { role: authenticated, claims: { sub: "ada00000-0000-4000-8000-000000000001" } } # admin of Red
+  max: { role: authenticated, claims: { sub: "3a300000-0000-4000-8000-000000000002" } } # member of Red
+  bea: { role: authenticated, claims: { sub: "bea00000-0000-4000-8000-000000000003" } } # admin of Blue
+  new: { role: authenticated, claims: { sub: "4e300000-0000-4000-8000-000000000004" } } # signed up, no team yet
+
+seed:
+  - { table: auth.users, values: { id: "${ada.sub}", email: ada@example.com } }
+  - { table: auth.users, values: { id: "${max.sub}", email: max@example.com } }
+  - { table: auth.users, values: { id: "${bea.sub}", email: bea@example.com } }
+  - { table: auth.users, values: { id: "${new.sub}", email: new@example.com } }
+
+tables:
+  public.teams:
+    rows:
+      Red: { values: { id: 901, name: Red }, select: [ada, max] }
+      Blue: { values: { id: 902, name: Blue }, select: [bea] }
+
+  public.members:
+    rows:
+      ada in Red: { values: { team_id: 901, user_id: "${ada.sub}", role: admin }, select: [ada, max], update: [ada], delete: [ada] }
+      max in Red: { values: { team_id: 901, user_id: "${max.sub}", role: member }, select: [ada, max], update: [ada], delete: [ada] }
+      bea in Blue: { values: { team_id: 902, user_id: "${bea.sub}", role: admin }, select: [bea], update: [bea], delete: [bea] }
+    inserts:
+      new into Red: { values: { team_id: 901, user_id: "${new.sub}" }, allow: [ada] }
+    updates:
+      max becomes admin: { row: max in Red, set: { role: admin }, allow: [ada] }
+
+  public.projects:
+    rows:
+      Red project: { values: { id: 901, team_id: 901, name: Site }, select: [ada, max], update: [ada, max], delete: [ada] }
+      archived project: { values: { id: 902, team_id: 901, name: Old site, archived: true }, select: [ada, max], delete: [ada] }
+    inserts:
+      project in Red: { values: { id: 903, team_id: 901, name: App }, allow: [ada, max] }
+    updates:
+      move it to Blue: { row: Red project, set: { team_id: 902 }, allow: [] }
+
+  public.notes:
+    rows:
+      max's note: { values: { id: 901, owner_id: "${max.sub}", body: Hello }, select: [max], update: [max], delete: [max] }
+    inserts:
+      note as max: { values: { owner_id: "${max.sub}", body: Hi }, allow: [max] }
+
+  public.invoices:
+    rows:
+      Red invoice: { values: { id: 901, team_id: 901, cents: 4900 }, select: [ada] }
+
+  public.plans:
+    rows:
+      Pro plan: { values: { id: 901, name: Pro, cents: 4900 }, select: [anon, ada, max, bea, new] }
+
+ignore:
+  - { rule: open-read, object: public.plans, reason: prices are on the website }

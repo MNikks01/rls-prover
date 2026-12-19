@@ -1,0 +1,32 @@
+# The sample app's database and the tool, to try it without installing anything: docker compose run --rm prover test --allow-host db
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - ./examples/teams/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      # Over TCP, because the server that runs the init scripts only listens on its socket.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+      interval: 2s
+      retries: 30
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  prover:
+    build: .
+    image: rls-prover:${GIT_SHA:-dev}
+    profiles: [cli]
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/postgres}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - ./examples/teams:/work:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]

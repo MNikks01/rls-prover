@@ -1,0 +1,99 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm audit --prod --audit-level high
+      - run: pnpm lint # circular-dependency check, ESLint, Prettier
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: pnpm test
+
+  action:
+    # The action as another repository would use it: it must pass on the sample app and fail on the one with mistakes.
+    runs-on: ubuntu-latest
+    needs: test
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Create the sample databases
+        env:
+          DB: ${{ job.services.postgres.id }}
+        run: |
+          sql() { docker exec -i "$DB" psql -qU postgres -v ON_ERROR_STOP=1 "$@"; }
+          for db in good mistakes; do
+            sql -c "create database $db"
+            sql -d "$db" <examples/teams/schema.sql
+          done
+          sql -d mistakes <examples/teams/mistakes.sql
+      - uses: ./
+        with:
+          database-url: postgres://postgres:postgres@localhost:5432/good
+          working-directory: examples/teams
+          junit: good.xml
+      - run: grep -q 'tests="175"' examples/teams/good.xml
+      - id: mistakes
+        uses: ./
+        continue-on-error: true
+        with:
+          database-url: postgres://postgres:postgres@localhost:5432/mistakes
+          working-directory: examples/teams
+          junit: mistakes.xml
+      - name: The mistakes failed the step, and as test failures
+        env:
+          OUTCOME: ${{ steps.mistakes.outcome }}
+        run: |
+          test "$OUTCOME" = failure
+          grep -q 'max becomes admin' examples/teams/mistakes.xml
+
+  e2e:
+    # Smoke test of the real image against the Compose database.
+    runs-on: ubuntu-latest
+    needs: test
+    env:
+      GIT_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose --profile cli build
+      - run: docker compose up -d --wait db
+      - run: scripts/smoke.sh
+      - if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down
+
+  image:
+    # Images are tagged with the commit SHA so any previous build can be used again.
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t rls-prover:${{ github.sha }} .
+      - name: Scan image (Trivy, fail on fixable HIGH/CRITICAL)
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.69.3 image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed rls-prover:${{ github.sha }}
